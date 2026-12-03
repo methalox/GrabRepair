@@ -18,7 +18,7 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "dev.methalox.grabrepair";
     public const string PluginName = "GrabRepair";
-    public const string PluginVersion = "1.0.0";
+    public const string PluginVersion = "1.0.1";
 
     internal static new ManualLogSource Log;
 
@@ -27,10 +27,10 @@ public class Plugin : BasePlugin
         Log = base.Log;
 
         try { new Harmony(PluginGuid).PatchAll(typeof(HarmonyPatches.GrabRepairPatches)); }
-        catch (Exception e) { Log.LogWarning($"[GrabRepair] hooks failed to apply: {e.Message}"); }
+        catch (Exception e) { Log.LogWarning($"Hooks failed to apply: {e.Message}"); }
 
         try { AddComponent<GrabRepairTicker>(); }
-        catch (Exception e) { Log.LogWarning($"[GrabRepair] ticker failed to start: {e.Message}"); }
+        catch (Exception e) { Log.LogWarning($"Ticker failed to start: {e.Message}"); }
 
         Log.LogMessage($"{PluginName} v{PluginVersion} loaded.");
     }
