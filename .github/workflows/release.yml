@@ -42,7 +42,7 @@ jobs:
           "$hash  GrabRepair.dll" | Out-File out/GrabRepair.dll.sha256 -Encoding ascii
 
       - name: Sign (build attestation)
-        uses: actions/attest-build-provenance@v5
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: out/GrabRepair.dll
 
