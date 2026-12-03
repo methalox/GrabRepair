@@ -113,6 +113,8 @@ internal static class GrabRepair
         float now = Time.realtimeSinceStartup;
         if (_pending) ApplyPending(now);
         if (_boost != null) BoostTick(now);
+        if (_retryPick != null) PickupRetry();
+        if (_pickPtr != IntPtr.Zero && !_pickEarly && now - _pickT >= BoostSilence) PickupSilent();
         if (now < _nextPoll) return;
         _nextPoll = now + 0.5f;
         try { SyncRound(now); } catch { }
@@ -650,7 +652,7 @@ internal static class GrabRepair
     {
         if (_announced) return;
         _announced = true;
-        try { Plugin.Log.LogInfo($"[GrabRepair] Bugged round: the server's piece numbers are lower by {string.Join("/", new ArraySegment<int>(_have, 1, _have.Length - 1))} (per region). Repaired."); }
+        try { Plugin.Log.LogInfo($"Bugged round: the server's piece numbers are lower by {string.Join("/", new ArraySegment<int>(_have, 1, _have.Length - 1))} (per region). Repaired."); }
         catch { }
     }
 
@@ -847,6 +849,141 @@ internal static class GrabRepair
         {
             foreach (var board in UnityEngine.Object.FindObjectsOfType<Levels.COMMON_BounceBoard>(true))
                 if (board != null && IsPassNumber(board.BounceBoardIdentifier)) board.CacheNetIdentifier();
+        }
+        catch { }
+        // power-up pickups too, and they also sit in a table keyed by that number: every old entry
+        // comes out first, then each pickup caches its new number (which puts it back in the table)
+        try
+        {
+            var pickups = UnityEngine.Object.FindObjectsOfType<Levels.Powerups.COMMON_PowerupPickup>(true);
+            if (SingletonBehaviour<PowerupCollectionManager>.HasInstance)
+            {
+                var table = SingletonBehaviour<PowerupCollectionManager>.Instance;
+                foreach (var pick in pickups)
+                    if (pick != null && IsPassNumber(pick.PowerupPickupIdentifier)) table.UnregisterPowerupPickup(pick.PowerupPickupIdentifier);
+                foreach (var pick in pickups)
+                    if (pick != null && IsPassNumber(pick.PowerupPickupIdentifier)) pick.CacheNetIdentifier();
+            }
+        }
+        catch { }
+    }
+
+    // ── power-up pickups ─────────────────────────────────────────────────────────
+
+    private const float PickupReach = 2.5f;                   // the game lets a bean take a pickup from 3 m
+
+    private static IntPtr _pickPtr;                           // the pickup the local bean's last request named,
+    private static uint _pickId;                              // the number it named itself by,
+    private static PowerupSO _pickSo;                         // and the power-up it held
+    private static bool _pickResent;                          // that request was this repair's one repeat
+    private static MotorFunctionPowerup _pickMf;              // the bean's power-up function that holds the pending request
+    private static float _pickT;                              // when it went out
+    private static bool _pickEarly;                           // its refusal was already taken after BoostSilence
+    private static Levels.Powerups.COMMON_PowerupPickup _retryPick;   // a refilled pickup to ask for again next frame
+    private static FallGuysCharacterController _retryBean;
+
+    /// <summary>The local bean asks the server for a pickup's power-up.</summary>
+    internal static void PickupRequested(MotorFunctionPowerup mf, PowerupSO powerup, IPowerupPickup pickup)
+    {
+        _pickPtr = IntPtr.Zero;
+        _pickResent = false;
+        _pickEarly = false;
+        _pickMf = mf;
+        _pickT = Time.realtimeSinceStartup;
+        if (_pieces.Count == 0 || _groups == 0 || _unsafe || _gaveUp) return;
+        try
+        {
+            var pick = pickup?.TryCast<Levels.Powerups.COMMON_PowerupPickup>();
+            if (pick == null || !IsPassNumber(pick.PowerupPickupIdentifier)) return;
+            _pickId = pick.PowerupPickupIdentifier.objectIdentifier.m_NetworkID;
+            _pickSo = powerup;
+            _pickPtr = pick.Pointer;
+        }
+        catch { _pickPtr = IntPtr.Zero; }
+    }
+
+    /// <summary>The server granted it: an answer like a confirmed grab's.</summary>
+    internal static void PickupConfirmed()
+    {
+        if (_pickPtr == IntPtr.Zero) return;
+        _pickPtr = IntPtr.Zero;
+        TakeAnswer(_pickId, true, 0f, out _);
+    }
+
+    /// <summary>
+    /// The server refused it and the game has put the pickup back: an answer like a refused grab's.
+    /// If it asks for a new numbering, that is applied at once where no grab is running, and the
+    /// pickup gets back the power-up it held. The game puts it back empty (that is why it never
+    /// returned), while the server still has it. Where the numbering did change, the game's own
+    /// pickup step runs once more next frame (PickupRetry), so the first touch gets the power-up.
+    /// A refused repeat says nothing sure (the bean may have left the pickup's reach): no answer
+    /// is taken from it, the pickup is only filled again.
+    /// </summary>
+    internal static void PickupFailed(Levels.Powerups.COMMON_PowerupPickup pick, FallGuysCharacterController bean)
+    {
+        if (pick == null || pick.Pointer != _pickPtr) return;
+        _pickPtr = IntPtr.Zero;
+        bool resent = _pickResent || _pickEarly;             // its refusal is on record already, or it says nothing sure
+        try
+        {
+            bool applied = false;
+            if (!resent)
+            {
+                if (!TakeAnswer(_pickId, false, 0f, out _) || _gaveUp) return;
+                if (_open.Count == 0)
+                {
+                    var cgm = LiveManager();
+                    applied = cgm != null && cgm.Pointer == _piecesCgm && Apply((int[])_want.Clone(), cgm);
+                }
+            }
+            if (_pickSo == null || pick._selectedPowerup != null) return;
+            if (pick._pickupState != Levels.Powerups.COMMON_PowerupPickup.PowerupPickupState.Generated) return;
+            pick._selectedPowerup = _pickSo;
+            pick.SetVisualsForPowerup(_pickSo);
+            if (applied && bean != null) { _retryPick = pick; _retryBean = bean; }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// No answer to a pickup request for BoostSilence. The server stays silent about a request it refuses, and the
+    /// game itself only gives up after 1.5 s and more, when the bean is long past the pickup. So the silence is
+    /// taken as the refusal now. If that leads to a new numbering, the request, which is still pending in the
+    /// bean's equip task, is renamed to the pickup's new number, the way a running grab is.
+    /// </summary>
+    private static void PickupSilent()
+    {
+        _pickEarly = true;
+        try
+        {
+            if (!TakeAnswer(_pickId, false, 0f, out var piece) || piece == null || _gaveUp || _open.Count > 0) return;
+            var cgm = LiveManager();
+            if (cgm == null || cgm.Pointer != _piecesCgm || !Apply((int[])_want.Clone(), cgm)) return;
+            var task = _pickMf != null ? _pickMf._equipPowerupTask : null;
+            var target = task != null ? task.PowerupEquipTarget : null;
+            uint next = piece.Current;
+            if (target == null || next == _pickId || Rename(target.PickupIdentifier, _pickId, next) == 0) { return; }
+            _pickId = next;
+        }
+        catch { }
+    }
+
+    /// <summary>The frame after a refusal that changed the numbering: the bean is still at the pickup, so the game's own pickup step runs again.</summary>
+    private static void PickupRetry()
+    {
+        var pick = _retryPick;
+        var bean = _retryBean;
+        _retryPick = null;
+        _retryBean = null;
+        try
+        {
+            if (pick == null || bean == null || !bean.IsLocalPlayer || _gaveUp || _open.Count > 0) return;
+            if (pick._selectedPowerup == null || pick._pickupState != Levels.Powerups.COMMON_PowerupPickup.PowerupPickupState.Generated) return;
+            var cgm = LiveManager();
+            if (cgm == null || cgm.Pointer != _piecesCgm) return;
+            if ((bean.transform.position - pick.transform.position).sqrMagnitude > PickupReach * PickupReach) return;
+            pick.ApplyPowerup_Local(bean);
+            _pickResent = _pickPtr != IntPtr.Zero;            // PickupRequested ran inside it
         }
         catch { }
     }
