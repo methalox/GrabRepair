@@ -82,4 +82,17 @@ internal class GrabRepairPatches
         try { task = __instance._grabTask; } catch { }
         GrabRepair.BeforeRefusal(__instance, task, stateSnapshot, stateIndex);
     }
+
+    // power-up pickups: the request, the server's yes, and the game's own "failed" handler (no address shared, tools/re "who")
+    [HarmonyPatch(typeof(MotorFunctionPowerup), nameof(MotorFunctionPowerup.RequestPowerupEquip_Local))]
+    [HarmonyPrefix]
+    private static void PickupRequested(MotorFunctionPowerup __instance, PowerupSO __0, IPowerupPickup __4) => GrabRepair.PickupRequested(__instance, __0, __4);
+
+    [HarmonyPatch(typeof(MotorFunctionPowerup), nameof(MotorFunctionPowerup.ConfirmPowerupEquip_Local))]
+    [HarmonyPostfix]
+    private static void PickupConfirmed() => GrabRepair.PickupConfirmed();
+
+    [HarmonyPatch(typeof(Levels.Powerups.COMMON_PowerupPickup), nameof(Levels.Powerups.COMMON_PowerupPickup.OnPowerupPickedFailed_Local))]
+    [HarmonyPostfix]
+    private static void PickupFailed(Levels.Powerups.COMMON_PowerupPickup __instance, FallGuysCharacterController __0) => GrabRepair.PickupFailed(__instance, __0);
 }
