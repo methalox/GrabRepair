@@ -18,7 +18,7 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "dev.methalox.grabrepair";
     public const string PluginName = "GrabRepair";
-    public const string PluginVersion = "1.0.1";
+    public const string PluginVersion = "1.0.2";
 
     internal static new ManualLogSource Log;
 
