@@ -1,6 +1,7 @@
 using System;
 using FG.Common;
 using FG.Common.Character;
+using FG.Common.LevelEditor.Serialization;
 using HarmonyLib;
 
 namespace GrabRepair.HarmonyPatches;
@@ -95,4 +96,13 @@ internal class GrabRepairPatches
     [HarmonyPatch(typeof(Levels.Powerups.COMMON_PowerupPickup), nameof(Levels.Powerups.COMMON_PowerupPickup.OnPowerupPickedFailed_Local))]
     [HarmonyPostfix]
     private static void PickupFailed(Levels.Powerups.COMMON_PowerupPickup __instance, FallGuysCharacterController __0) => GrabRepair.PickupFailed(__instance, __0);
+    
+    // triangle bumpers fix: in front of every save the Bumper Triangles go to the
+    [HarmonyPatch(typeof(LevelSaver), nameof(LevelSaver.PopulateSchema))]
+    [HarmonyPrefix]
+    private static void BeforeSave() => GrabRepair.BeforeSave();
+
+    [HarmonyPatch(typeof(LevelSaver), nameof(LevelSaver.PopulateSchema))]
+    [HarmonyPostfix]
+    private static void AfterSave(UGCLevelDataSchema __result) => GrabRepair.AfterSave(__result);
 }
