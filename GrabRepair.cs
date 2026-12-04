@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using FG.Common;
 using FG.Common.Character;
 using FG.Common.Character.MotorSystem;
+using FG.Common.LevelEditor.Serialization;
 using FGClient;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using MPG.Utility;
 using UnityEngine;
 
@@ -994,5 +996,207 @@ internal static class GrabRepair
         if (id == null || id.objectType != JointTargetObjectType.Static) return false;
         uint number = id.objectIdentifier.m_NetworkID;
         return number != 0 && number <= SequentialMax;
+    }
+    
+    // ── triangles last fix ─────────────────────────────────────────────────────────
+
+    /// <summary>Prefab name (as the object is called) -> every numbered piece of it is an editor helper.</summary>
+    private static readonly Dictionary<string, bool> _carrier = new(StringComparer.Ordinal);
+
+    private static int _carriersInSave = -1;      // of the save that is running, for the note after it
+    private static bool _movedInSave;
+
+    /// <summary>In front of LevelSaver.PopulateSchema.</summary>
+    internal static void BeforeSave()
+    {
+        _carriersInSave = -1;
+        _movedInSave = false;
+        try { Reorder(); }
+        catch (Exception e) { Plugin.Log.LogWarning($"Fix not applied to this save: {e.Message}"); }
+    }
+
+    /// <summary>After LevelSaver.PopulateSchema: what the save wrote at the end of its list of objects.</summary>
+    internal static void AfterSave(UGCLevelDataSchema schema)
+    {
+        if (_carriersInSave <= 0 || schema == null) return;
+        try
+        {
+            var others = schema.OtherObjects;
+            int n = others != null ? others.Length : 0;
+            int show = Math.Min(Math.Min(_carriersInSave, n), 6);
+            var tail = new List<string>();
+            for (int i = n - show; i < n; i++)
+            {
+                var s = others[i];
+                tail.Add(s != null ? (s.Name ?? "?") : "?");
+            }
+            Plugin.Log.LogInfo($"Save written{(_movedInSave ? " (order changed in this save)" : "")}: {n} other objects, " +
+                               $"{_carriersInSave} helper carriers; the last {show}: {string.Join(", ", tail)}");
+        }
+        catch { }
+    }
+
+    private static int Count()
+    {
+        var all = LevelIO.PlaceableObjects;
+        return all != null ? all.Count : 0;
+    }
+
+    private static LevelEditorPlaceableObject[] Snapshot(out int n)
+    {
+        var all = LevelIO.PlaceableObjects;
+        n = all != null ? all.Count : 0;
+        var objs = new LevelEditorPlaceableObject[n];
+        if (n == 0) return objs;
+        var arr = new Il2CppReferenceArray<LevelEditorPlaceableObject>(n);
+        all.CopyTo(arr, 0);
+        for (int i = 0; i < n; i++) objs[i] = arr[i];
+        return objs;
+    }
+
+    private static void Reorder()
+    {
+        var objs = Snapshot(out int n);
+        if (n == 0) return;
+
+        var carries = new bool[n];
+        int first = -1, carriers = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var o = objs[i];
+            if (ReferenceEquals(o, null)) continue;
+            if (!Carries(o)) continue;
+            carries[i] = true;
+            carriers++;
+            if (first < 0) first = i;
+        }
+        _carriersInSave = carriers;
+        if (carriers == 0 || n - first == carriers) return;          // none, or they are last already
+
+        // everything from the first carrier on is taken out and put back: it must all be readable first
+        int tail = n - first;
+        var guids = new Il2CppSystem.Guid[tail];
+        for (int i = 0; i < tail; i++)
+        {
+            var o = objs[first + i];
+            if (ReferenceEquals(o, null))
+            {
+                Plugin.Log.LogWarning("The level's list holds an empty entry; order left as it is.");
+                return;
+            }
+            guids[i] = o.GetGuid();
+        }
+
+        // out: last to first, so that the slots come back in rising order
+        int removedFrom = n;
+        bool clean = true;
+        for (int i = n - 1; i >= first; i--)
+        {
+            int before = Count();
+            LevelIO.RemoveGameObject(guids[i - first]);
+            if (Count() != before - 1) { clean = false; break; }      // not filed under its own GUID: stop and undo
+            removedFrom = i;
+        }
+
+        // back in: the others in their old order, then the carriers in theirs (or, when stopped, exactly as it was)
+        var order = new List<LevelEditorPlaceableObject>(tail);
+        if (clean)
+        {
+            for (int i = first; i < n; i++) if (!carries[i]) order.Add(objs[i]);
+            for (int i = first; i < n; i++) if (carries[i]) order.Add(objs[i]);
+        }
+        else
+        {
+            for (int i = removedFrom; i < n; i++) order.Add(objs[i]);
+        }
+
+        int lost = 0;
+        foreach (var o in order)
+        {
+            try { LevelIO.AddPlaceableObject(o); }
+            catch
+            {
+                try { LevelIO.AddPlaceableObject(o); }
+                catch (Exception e) { lost++; Plugin.Log.LogError($"An object could not be put back into the level's list: {e.Message}"); }
+            }
+        }
+
+        int now = Count();
+        if (lost > 0 || now != n)
+        {
+            Plugin.Log.LogWarning($"The level's list went from {n} to {now} objects. Do not save again: leave the editor and open the level again.");
+            return;
+        }
+        if (!clean)
+        {
+            Plugin.Log.LogWarning("An object is not filed under its own GUID; order put back as it was.");
+            return;
+        }
+
+        // is the list now in the wanted order?
+        var after = Snapshot(out int n2);
+        bool asWanted = n2 == n;
+        for (int i = 0; asWanted && i < tail; i++)
+        {
+            var a = after[first + i];
+            asWanted = !ReferenceEquals(a, null) && a.Pointer == order[i].Pointer;
+        }
+        if (!asWanted)
+        {
+            Plugin.Log.LogWarning($"The level's list did not take the wanted order ({carriers} helper carriers, {n} objects); nothing is lost.");
+            return;
+        }
+
+        _movedInSave = true;
+        var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        for (int i = first; i < n; i++)
+        {
+            if (!carries[i]) continue;
+            string name = NameOf(objs[i]);
+            kinds[name] = kinds.TryGetValue(name, out int c) ? c + 1 : 1;
+        }
+        var parts = new List<string>();
+        foreach (var kv in kinds) parts.Add($"{kv.Value} x {kv.Key}");
+        Plugin.Log.LogInfo($"{carriers} object(s) moved to the end of the level's order ({n} objects, {tail - carriers} passed): {string.Join(", ", parts)}");
+    }
+
+    private static string NameOf(LevelEditorPlaceableObject o)
+    {
+        try { return (o.name ?? "").Replace("(Clone)", "").Trim(); }
+        catch { return ""; }
+    }
+
+    /// <summary>
+    /// True for an object that has numbered pieces and every one of them is an editor helper (deleted
+    /// before play): today the Bumper Triangles only. Such an object loses nothing by being numbered
+    /// last. An object with a real numbered piece next to a helper stays where it is.
+    /// </summary>
+    private static bool Carries(LevelEditorPlaceableObject o)
+    {
+        string name = NameOf(o);
+        if (name.Length == 0) return false;
+        if (_carrier.TryGetValue(name, out bool known)) return known;
+
+        bool carrier = name.IndexOf("Feature_Triangle", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (!carrier)
+        {
+            try
+            {
+                var ids = o.GetComponentsInChildren<GeometryHashID>(true);
+                int pieces = 0, helpers = 0;
+                for (int i = 0; ids != null && i < ids.Length; i++)
+                {
+                    var g = ids[i];
+                    var go = g != null ? g.gameObject : null;
+                    if (go == null) continue;
+                    pieces++;
+                    if (go.name == "Placement_Collider" || IsDestroyTarget(g, go)) helpers++;
+                }
+                carrier = pieces > 0 && helpers == pieces;
+            }
+            catch { carrier = false; }
+        }
+        _carrier[name] = carrier;
+        return carrier;
     }
 }
