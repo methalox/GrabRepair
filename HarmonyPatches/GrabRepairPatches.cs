@@ -84,6 +84,20 @@ internal class GrabRepairPatches
         GrabRepair.BeforeRefusal(__instance, task, stateSnapshot, stateIndex);
     }
 
+    // Object grabs. A pushable ramp's colliders are child objects with their own piece number, and the game
+    // names a grabbed collider by its own number before it looks for the moving body's network ID
+    // (GrabTarget.FindAndSetJointTargetDescription), so a ramp cannot be dragged in a bugged round. The grab
+    // function ends a refused grab in its own ShouldApplyStateSnapshot, by the same rule as a ledge grab.
+    [HarmonyPatch(typeof(MotorFunctionGrab), nameof(MotorFunctionGrab.ShouldApplyStateSnapshot))]
+    [HarmonyPrefix]
+    private static void GrabSnapshot(MotorFunctionGrab __instance, NetMotorAgentStateSnapshot stateSnapshot, int stateIndex)
+    {
+        if (!GrabRepair.HoldFresh) return;
+        MotorTaskGrab task = null;
+        try { task = __instance._grabTask; } catch { }
+        GrabRepair.BeforeRefusal(__instance, task, stateSnapshot, stateIndex);
+    }
+
     // power-up pickups: the request, the server's yes, and the game's own "failed" handler (no address shared, tools/re "who")
     [HarmonyPatch(typeof(MotorFunctionPowerup), nameof(MotorFunctionPowerup.RequestPowerupEquip_Local))]
     [HarmonyPrefix]
