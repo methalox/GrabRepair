@@ -67,7 +67,7 @@ internal static class GrabRepair
 
     private const uint SequentialMax = 100000;       // the pass hands out 1..N; other IDs are near 2^32
     private const float RefusalWindow = 0.5f;        // a "no" comes within a round trip; a later unconfirmed end says nothing
-    private const float MinRoundTrip = 0.03f;        // no answer can be back sooner
+    private const float MinRoundTrip = 0.04f;        // no answer can be back sooner
     private const int MaxAnswers = 96, MaxBlindTries = 6, MaxBlindPerRegion = 3, MaxAsksPerGrab = 3, MaxKinds = 10;
     private const float BoostGroupWindow = 0.05f;    // the pieces of one arch fire together
     private const float BoostSilence = 0.2f;         // the server verifies within 0.10 s; nothing by now = turned down
@@ -107,6 +107,14 @@ internal static class GrabRepair
     /// <summary>The grab state of the local bean's running grab while it names a numbered piece, else zero.</summary>
     private static IntPtr _holdState;
     internal static IntPtr HoldState => _holdState;
+
+    /// <summary>
+    /// The running grab's request is young enough for the server's "no" to still come. An object grab
+    /// (a pushable ramp being dragged) can last minutes; its snapshot hook only looks in this time.
+    /// </summary>
+    private const float HoldLife = 2f;
+    private static float _holdT;
+    internal static bool HoldFresh => _holdState != IntPtr.Zero && Time.realtimeSinceStartup - _holdT < HoldLife;
 
     // ── the round ────────────────────────────────────────────────────────────────
 
@@ -491,6 +499,7 @@ internal static class GrabRepair
             }
             _open[state.Pointer] = grab;
             _holdState = grab.Usable ? state.Pointer : IntPtr.Zero;
+            _holdT = grab.T;
         }
         catch { }
     }
@@ -549,6 +558,7 @@ internal static class GrabRepair
             state.StateBeginFrameNumber = frame + 1;          // the corrected request goes out with this frame or the next
             grab.Id = next;
             grab.T = now;
+            _holdT = now;
             grab.Asks++;
             grab.Answered = false;
             _open[key] = grab;
@@ -577,7 +587,7 @@ internal static class GrabRepair
             if (!_open.Remove(key, out var grab) || !grab.Usable) return;
             if (!confirmed && grab.Answered) return;          // that "no" was recorded when it arrived
             float held = Time.realtimeSinceStartup - grab.T;
-            if (!confirmed && grab.Asks > 0 && held < MinRoundTrip) return;   // ended before the server can have seen the corrected request
+            if (!confirmed && held < MinRoundTrip) return;   // ended before the server can have seen the corrected request
             TakeAnswer(grab.Id, confirmed, held, out _);
         }
         catch { }
