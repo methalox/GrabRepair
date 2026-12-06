@@ -1,7 +1,7 @@
 # GrabRepair
 
 BepInEx IL2CPP plugin for Fall Guys that fixes the creative-level grab bug
-(ledges, trapezes and flags letting go instantly, weak speed boosts).
+(ledges, trapezes and start flags letting go instantly, pushable ramps that cannot be dragged, weak speed boosts).
 
 ## Install
 Put `GrabRepair.dll` in `BepInEx/plugins`.
