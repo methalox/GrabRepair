@@ -18,7 +18,7 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "dev.methalox.grabrepair";
     public const string PluginName = "GrabRepair";
-    public const string PluginVersion = "1.0.3";
+    public const string PluginVersion = "1.0.4";
 
     internal static new ManualLogSource Log;
 
@@ -36,9 +36,14 @@ public class Plugin : BasePlugin
     }
 }
 
-/// <summary>Calls GrabRepair.Tick() once per frame.</summary>
+/// <summary>Calls GrabRepair.Tick() and FanFix.Tick() once per frame.</summary>
 public class GrabRepairTicker : MonoBehaviour
 {
     public GrabRepairTicker(IntPtr ptr) : base(ptr) { }
-    private void Update() => GrabRepair.Tick();
+
+    private void Update()
+    {
+        GrabRepair.Tick();
+        FanFix.Tick();
+    }
 }
